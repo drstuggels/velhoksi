@@ -4,7 +4,7 @@ type Clock = { set: (callback: () => void, delay: number) => number; clear: (id:
 const browserClock: Clock = { set: (fn, delay) => window.setTimeout(fn, delay), clear: id => window.clearTimeout(id) };
 
 /** Fade the output, seek while silent, then restore it after decoded audio is ready.
- * The media element remains the only playback clock, including for video/pitch correction.
+ * Fallback for streams that cannot be buffered.
  */
 export class SmoothLoop {
   private media: HTMLMediaElement;
@@ -13,6 +13,7 @@ export class SmoothLoop {
   private clock: Clock;
   private context: AudioContext | null = null;
   private gain: GainNode | null = null;
+  private output?: (context: AudioContext) => AudioNode;
   private poll = 0;
   private pending = 0;
   private revision = 0;
@@ -22,7 +23,8 @@ export class SmoothLoop {
   private transitions = 0;
   private lastSeekGain: number | null = null;
 
-  constructor(media: HTMLMediaElement, getRange: () => LoopRange | undefined, createContext = () => new AudioContext(), clock = browserClock) {
+  constructor(media: HTMLMediaElement, getRange: () => LoopRange | undefined, createContext = () => new AudioContext(), clock = browserClock, output?: (context: AudioContext) => AudioNode) {
+    this.output = output;
     this.media = media; this.getRange = getRange; this.createContext = createContext; this.clock = clock;
     media.addEventListener('playing', () => { this.finishSeek(); this.startPolling(); });
     media.addEventListener('pause', () => { if (!media.ended) this.reset(); });
@@ -40,7 +42,7 @@ export class SmoothLoop {
       this.context = this.createContext();
       this.gain = this.context.createGain();
       const source = this.context.createMediaElementSource(this.media);
-      source.connect(this.gain); this.gain.connect(this.context.destination);
+      source.connect(this.gain); this.gain.connect(this.output?.(this.context) ?? this.context.destination);
     }
     if (this.context.state !== 'running') await this.context.resume();
   }

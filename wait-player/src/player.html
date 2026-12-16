@@ -24,7 +24,11 @@
         <div class="wave-toolbar"><span class="muted">waveform</span><div class="wave-zoom" role="group" aria-label="waveform zoom"><button id="wave-zoom-out" aria-label="zoom out waveform" disabled>−</button><output id="wave-zoom-value" aria-live="polite">1×</output><button id="wave-zoom-in" aria-label="zoom in waveform" disabled>+</button><button id="wave-zoom-fit" aria-label="fit whole waveform" disabled>fit</button></div></div>
         <div id="waveform" class="waveform" title="ctrl/⌘ + scroll to zoom · shift + scroll to pan · + / − / 0 when focused"><canvas id="wave-canvas" aria-hidden="true"></canvas><div id="loop-region" hidden></div><div id="playhead"></div><input id="seek" type="range" min="0" max="100" step="0.01" value="0" aria-label="seek" disabled /></div>
         <div id="marker-lanes" aria-label="checkpoint and range timeline"></div>
-        <div id="wave-window" hidden><div class="wave-window-times"><output id="wave-start">0:00</output><span>visible range</span><output id="wave-end">0:00</output></div><div class="wave-navigation"><button id="wave-earlier" aria-label="show earlier waveform" disabled>←</button><input id="wave-pan" type="range" min="0" max="0" step="0.01" value="0" aria-label="waveform view position" disabled /><button id="wave-later" aria-label="show later waveform" disabled>→</button></div></div>
+        <div id="wave-window" hidden><div class="wave-window-times"><output id="wave-start">0:00</output><span>visible range</span><output id="wave-end">0:00</output></div><div class="wave-navigation"><button id="wave-earlier" aria-label="show earlier waveform" disabled>←</button><div id="overview" title="drag the window to pan · drag either edge to zoom">
+          <canvas id="overview-wave" aria-hidden="true"></canvas>
+          <div id="overview-view"><i data-edge="start"></i><i data-edge="end"></i></div>
+          <div id="overview-head"></div>
+          <input id="wave-pan" type="range" min="0" max="0" step="0.01" value="0" aria-label="waveform view position" disabled /></div><button id="wave-later" aria-label="show later waveform" disabled>→</button></div></div>
         <div class="time-row"><output id="current">0:00</output><span id="wave-status"></span><output id="duration">0:00</output></div>
       </div>
       <div class="transport">
@@ -38,6 +42,18 @@
         <div class="speed-value"><button id="slower" class="step" aria-label="slower">−</button><div><input id="speed-number" type="number" min="25" max="200" step="1" value="100" aria-label="speed percent" /><span>%</span></div><button id="faster" class="step" aria-label="faster">+</button></div>
         <input id="speed" type="range" min="25" max="200" step="1" value="100" aria-label="playback speed" />
         <div class="presets" role="group" aria-label="speed presets"><button data-speed="25">25%</button><button data-speed="50">50%</button><button data-speed="75">75%</button><button data-speed="100" aria-pressed="true">100%</button><button data-speed="150">150%</button></div>
+        <div class="pitch-controls">
+          <div class="panel-heading"><h2>pitch</h2><button id="pitch-reset" class="text-button" disabled>reset</button></div>
+          <div class="pitch-row">
+            <label for="transpose">transpose</label>
+            <div class="pitch-step"><button id="transpose-down" aria-label="down one semitone" disabled>−</button><input id="transpose" type="number" step="1" min="-12" max="12" value="0" aria-label="transpose in semitones" disabled><span>st</span><button id="transpose-up" aria-label="up one semitone" disabled>+</button></div>
+          </div>
+          <div class="pitch-row">
+            <label for="cents">fine tune</label>
+            <div class="pitch-step"><button id="cents-down" aria-label="down one cent" disabled>−</button><input id="cents" type="number" step="1" min="-100" max="100" value="0" aria-label="fine tune in cents" disabled><span>¢</span><button id="cents-up" aria-label="up one cent" disabled>+</button></div>
+          </div>
+          <div class="tuning-row"><output id="tuning"></output><button id="snap" title="Lock pitch and replace fine tuning, keeping your transpose" hidden>snap to 440 Hz</button></div>
+        </div>
       </section>
       <section class="control-panel marks-panel" aria-labelledby="marks-heading">
         <div class="panel-heading"><h2 id="marks-heading">checkpoints & ranges</h2><div class="mark-actions"><button id="add-checkpoint" class="text-button" disabled>+ checkpoint</button><button id="add-range" class="text-button" disabled>+ range</button></div></div>

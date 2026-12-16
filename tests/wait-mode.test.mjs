@@ -225,3 +225,64 @@ test('dropping onto filled media appends a tab and restores all files and edits 
   try { await fourth.app.restored; assert.equal(fourth.app.state().tabs.length, 0, 'app reset removes saved media'); }
   finally { fourth.app.deactivate(); await fourth.app.saved(); fourth.dom.window.close(); }
 });
+
+test('Wait shortcuts work from the page and across shadow focus without hijacking edits or dialogs', async () => {
+  const { dom, w, root, app, media } = setup();
+  const key = (target, key, extra) => target.dispatchEvent(new w.KeyboardEvent('keydown', {
+    key, bubbles: true, composed: true, cancelable: true, ...extra,
+  }));
+  try {
+    app.activate();
+    key(document.body, 'r');
+    assert.equal(app.state().tabs[0].marks.length, 1);
+    key(root.querySelector('#seek'), 'l');
+    assert.ok(app.state().tabs[0].loop);
+    key(root.querySelector('#wave-zoom-in'), ' ', { code: 'Space' });
+    await Promise.resolve(); await Promise.resolve();
+    assert.equal(media.paused, false);
+    key(root.querySelector('.mark-name'), 'c');
+    key(root.querySelector('#cents'), 'r');
+    key(document.body, 'c', { metaKey: true });
+    root.querySelector('#keys-dialog').open = true;
+    key(document.body, 'r');
+    root.querySelector('#keys-dialog').open = false;
+    assert.equal(app.state().tabs[0].marks.length, 1);
+    key(root.querySelector('#volume'), 'c');
+    assert.equal(app.state().tabs[0].marks.length, 2);
+    app.deactivate();
+    key(document.body, 'r');
+    assert.equal(app.state().tabs[0].marks.length, 2);
+  } finally { app.deactivate(); dom.window.close(); }
+});
+
+test('transpose, cents and pitch lock are independent and saved per file', async () => {
+  const factory = new IDBFactory(), first = setup({ factory });
+  try {
+    await first.app.restored; first.app.activate();
+    const { root, app, media } = first;
+    root.querySelector('#transpose-down').click();
+    root.querySelector('#cents-up').click();
+    root.querySelector('#pitch-lock').click();
+    root.querySelector('[data-speed="75"]').click();
+    assert.equal(media.playbackRate, .75);
+    assert.equal(app.state().pitchPreserved, false);
+    root.querySelectorAll('[role=tab]')[1].click(); media.onloadedmetadata();
+    assert.equal(app.state().transpose, 0);
+    assert.equal(app.state().cents, 0);
+    assert.equal(app.state().pitchPreserved, true);
+    root.querySelectorAll('[role=tab]')[0].click(); media.onloadedmetadata();
+    app.deactivate(); await app.saved();
+  } finally { first.dom.window.close(); }
+  const second = setup({ factory, files: [] });
+  try {
+    await second.app.restored; second.media.onloadedmetadata(); second.app.activate();
+    const state = second.app.state();
+    assert.equal(state.transpose, -1);
+    assert.equal(state.cents, 1);
+    assert.equal(state.pitchPreserved, false);
+    assert.equal(state.speedPercent, 75);
+    second.root.querySelector('#pitch-reset').click();
+    assert.equal(second.app.state().transpose, 0);
+    assert.equal(second.app.state().cents, 0);
+  } finally { second.app.deactivate(); await second.app.saved(); second.dom.window.close(); }
+});

@@ -2,7 +2,9 @@ import { WorkspaceStorage, type Workspace } from './storage';
 import type { FrameStepper } from './frame-step';
 import styles from './style.css?inline';
 import markup from './player.html?raw';
-import { SmoothLoop } from './smooth-loop';
+import { Transport } from './transport';
+import { correction, sampleTrack } from './tuning';
+import { bindOverview } from './overview';
 import { VideoView } from './video-view';
 import type { VideoViewState } from './video-geometry';
 import { clamp, loopBoundary, time } from './marks';
@@ -20,12 +22,12 @@ export function createWait(host: HTMLElement, options: { onExit: () => void; vol
 const root = host.attachShadow({ mode: 'open' });
 root.innerHTML = `<style>${styles}</style>${markup}`;
 const scope = root.querySelector<HTMLDivElement>('.wait-body')!;
-let enabled = false, playbackRequest = 0, refreshOnResume = false;
+let enabled = false, starting = false, playbackRequest = 0, refreshOnResume = false;
 const $ = <T extends HTMLElement>(id: string) => root.getElementById(id) as T;
 const media = $<HTMLVideoElement>('media'), fileInput = $<HTMLInputElement>('file-input');
 const seek = $<HTMLInputElement>('seek'), speed = $<HTMLInputElement>('speed'), speedNumber = $<HTMLInputElement>('speed-number'), volume = $<HTMLInputElement>('volume');
 const canvas = $<HTMLCanvasElement>('wave-canvas');
-type Session = MarkerState & { view: VideoViewState; waveform?: WaveView; id: string; file: File; playbackFile: File; url: string; position: number; speed: number; pitchLocked: boolean; volume: number; muted: boolean; peaks: number[]; decoded: boolean; provenance?: Provenance; importId?: string };
+type Session = MarkerState & { view: VideoViewState; waveform?: WaveView; id: string; file: File; playbackFile: File; url: string; position: number; speed: number; pitchLocked: boolean; transpose: number; cents: number; volume: number; muted: boolean; peaks: number[]; decoded: boolean; provenance?: Provenance; importId?: string };
 const sessions: Session[] = [];
 const storage = new WorkspaceStorage();
 let restoring = true, storageUnavailable = false, storageFailed = false, saveTimer = 0, saveRevision = 0;
@@ -62,19 +64,81 @@ const importer = createImporter(root, async (file, provenance, importId, signal)
   await restored;
   signal.throwIfAborted();
   if (revision !== workspaceRevision || sessions.some(s => s.importId === importId)) return;
-  const focus = enabled && media.paused && !document.hidden && active?.id === importFocus;
+  const focus = enabled && !starting && transport.paused && !document.hidden && active?.id === importFocus;
   addFiles([file], { provenance, importId, focus });
   await flushSave();
 }, () => { importFocus = active?.id; });
 let peaks: number[] = [], decodeContext: AudioContext | null = null, conversion: AbortController | null = null;
 const videoView = new VideoView(root, media, () => void togglePlay(), () => scheduleSave());
 const markers = new MarkerEditor($('marker-lanes'), $('marks-list'), syncRange, seekTo, message, waveBounds);
-const loopAudio = new SmoothLoop(media, () => ready && !markers.isDragging ? markers.activeRange() : undefined);
+let analysis: Worker | undefined, detected: number | null = null, pitchUnavailable = false;
+const transport = new Transport(media, () => ready ? markers.activeRange() : undefined, () => {
+  syncTransport(); updatePosition();
+}, () => {
+  pitchUnavailable = true;
+  updatePitch();
+});
+const overview = bindOverview(root, waveState, setWaveView);
+const transpose = $<HTMLInputElement>('transpose'), cents = $<HTMLInputElement>('cents');
+function updatePitch() {
+  const steps = active?.transpose ?? 0, fine = active?.cents ?? 0;
+  if (root.activeElement !== transpose) transpose.value = String(steps);
+  if (root.activeElement !== cents) cents.value = String(fine);
+  for (const field of [transpose, cents]) {
+    const value = Number(field.value);
+    for (const direction of [-1, 1]) {
+      $<HTMLButtonElement>(field.id + (direction < 0 ? '-down' : '-up')).disabled =
+        !ready || pitchUnavailable || (direction < 0 ? value <= Number(field.min) : value >= Number(field.max));
+    }
+    field.disabled = !ready || pitchUnavailable;
+  }
+  $<HTMLButtonElement>('pitch-reset').disabled = !ready || (!steps && !fine);
+  const snap = correction(detected);
+  $('snap').hidden = snap === null || (fine === snap && media.preservesPitch);
+  $('snap').textContent = 'snap to 440 Hz';
+  if (detected !== null) {
+    const hz = (440 * 2 ** (detected / 1200)).toFixed(1);
+    $('tuning').textContent = snap === null ? 'source ≈ ' + hz + ' Hz' :
+      fine === snap && media.preservesPitch ? 'tuned to 440 Hz' :
+      '≈ ' + hz + ' Hz · ' + (snap > 0 ? '+' : '') + snap + '¢';
+  }
+  if (pitchUnavailable) {
+    $('snap').hidden = true;
+    $('tuning').textContent = 'pitch shifting unavailable in this browser';
+  }
+  transport.settings(steps, fine);
+}
+function setPitch(steps: number, fine: number) {
+  if (!active || !ready) return;
+  active.transpose = clamp(Math.round(steps || 0), -12, 12);
+  active.cents = clamp(Math.round(fine || 0), -100, 100);
+  transpose.value = String(active.transpose); cents.value = String(active.cents);
+  updatePitch(); scheduleSave();
+}
+function analyze(buffer: AudioBuffer, token: number) {
+  $('tuning').textContent = 'checking tuning…';
+  const worker = analysis = new Worker(new URL('./tuning-worker.ts', import.meta.url), { type: 'module' });
+  const done = (offset: number | null) => {
+    worker.terminate();
+    if (token !== generation) return;
+    analysis = undefined; detected = offset;
+    $('tuning').textContent = offset === null ? 'no clear tuning' : '';
+    updatePitch();
+  };
+  worker.onmessage = event => done(event.data);
+  worker.onerror = () => done(null);
+  const sample = sampleTrack(buffer.getChannelData(0), buffer.sampleRate);
+  if (buffer.numberOfChannels > 1) {
+    const right = sampleTrack(buffer.getChannelData(1), buffer.sampleRate).samples;
+    for (let i = 0; i < right.length; i++) sample.samples[i] = (sample.samples[i] + right[i]) / 2;
+  }
+  worker.postMessage(sample, [sample.samples.buffer]);
+}
 function save(key: string, value: string) { try { localStorage.setItem(`wait:${key}`, value); } catch {} }
 function read(key: string) { try { return localStorage.getItem(`wait:${key}`); } catch { return null; } }
 function message(text = '') { $('message').textContent = text; }
 function syncTransport() {
-  const playing = !media.paused;
+  const playing = !transport.paused;
   $('play-label').textContent = playing ? 'pause' : 'play'; $('play-icon').textContent = playing ? 'Ⅱ' : '▶'; $('play').setAttribute('aria-label', playing ? 'pause' : 'play');
 }
 function setReady(value: boolean) {
@@ -83,7 +147,7 @@ function setReady(value: boolean) {
   for (const id of ['play', 'back', 'forward', 'add-checkpoint', 'add-range', 'seek']) $<HTMLButtonElement>(id).disabled = !value;
   for (const id of ['frame-back', 'frame-forward']) $<HTMLButtonElement>(id).disabled = !value || !media.videoWidth;
   syncLoopNavigation();
-  renderWaveView();
+  updatePitch(); renderWaveView();
 }
 function setPitchLocked(locked: boolean) {
   media.preservesPitch = locked;
@@ -95,20 +159,20 @@ function setPitchLocked(locked: boolean) {
   toggle.textContent = locked ? 'pitch locked' : 'pitch follows speed';
   toggle.title = locked ? 'Keep the original pitch when changing speed' : 'Slowing down lowers pitch; speeding up raises it';
   if (active) active.pitchLocked = locked;
-  save('pitchLocked', String(locked)); scheduleSave();
+  updatePitch(); save('pitchLocked', String(locked)); scheduleSave();
 }
 function setSpeed(value: number) {
   const percent = Math.round(clamp(Number.isFinite(value) ? value : 100, 25, 200));
   speed.value = speedNumber.value = String(percent);
-  setPitchLocked(active?.pitchLocked ?? media.preservesPitch);
   media.defaultPlaybackRate = media.playbackRate = percent / 100;
+  setPitchLocked(active?.pitchLocked ?? media.preservesPitch);
   if (active) active.speed = percent;
   root.querySelectorAll<HTMLButtonElement>('[data-speed]').forEach(b => b.setAttribute('aria-pressed', String(Number(b.dataset.speed) === percent)));
   save('speed', String(percent)); scheduleSave();
 }
 function syncRange() {
   scheduleSave();
-  loopAudio.check();
+  if (!markers.isDragging) transport.syncRange();
   const range = markers.activeRange(), region = $('loop-region');
   region.hidden = !range || !active?.duration;
   if (range && active?.duration) {
@@ -129,6 +193,7 @@ function renderWaveView() {
   const pan = $<HTMLInputElement>('wave-pan');
   pan.max = String(Math.max(0, (active?.duration ?? 0) - span)); pan.step = String(Math.max(.001, span / 100)); pan.value = String(bounds.start);
   pan.setAttribute('aria-valuetext', `${time(bounds.start, true)} to ${time(bounds.end, true)}`);
+  overview.render();
   $('wave-window').hidden = !ready || view.zoom <= 1;
   $('wave-start').textContent = time(bounds.start, true); $('wave-end').textContent = time(bounds.end, true);
   seek.min = String(bounds.start); seek.max = String(bounds.end);
@@ -140,7 +205,7 @@ function setWaveView(view: WaveView) {
 }
 function zoomWaveform(zoom: number, anchor?: number) {
   const bounds = waveBounds(), span = bounds.end - bounds.start;
-  const playhead = span ? (media.currentTime - bounds.start) / span : .5;
+  const playhead = span ? (transport.time - bounds.start) / span : .5;
   setWaveView(zoomWave(waveState(), zoom, anchor ?? (playhead >= 0 && playhead <= 1 ? playhead : .5)));
 }
 function panWaveform(fraction: number) { const view = waveState(); setWaveView({ ...view, start: view.start + fraction / view.zoom }); }
@@ -150,7 +215,7 @@ function revealWaveTime(seconds: number) {
   if (seconds < bounds.start || seconds > bounds.end) setWaveView({ ...waveState(), start: seconds / active.duration - .5 / waveState().zoom });
 }
 function loopTarget(direction: -1 | 1) {
-  return ready && active ? loopBoundary(active.marks, media.currentTime, direction, active.loop, active.selected) : null;
+  return ready && active ? loopBoundary(active.marks, transport.time, direction, active.loop, active.selected) : null;
 }
 function syncLoopNavigation() {
   $<HTMLButtonElement>('loop-back').disabled = loopTarget(-1) === null;
@@ -162,53 +227,62 @@ function jumpLoop(direction: -1 | 1) {
 }
 function updatePosition() {
   if (!ready || !active) return;
-  loopAudio.check();
-  active.position = media.currentTime; scheduleSave(1000); paintPosition();
+  transport.tick();
+  active.position = transport.time; scheduleSave(1000); paintPosition();
   syncLoopNavigation();
 }
 function paintPosition() {
   if (!ready || !active) return;
-  seek.value = String(media.currentTime);
+  seek.value = String(transport.time);
   seek.setAttribute('aria-valuetext', `${time(Number(seek.value), waveState().zoom > 1)} of ${time(media.duration)}`);
-  const bounds = waveBounds(), fraction = (media.currentTime - bounds.start) / (bounds.end - bounds.start);
-  $('current').textContent = time(media.currentTime, media.paused && !!media.videoWidth);
+  const bounds = waveBounds(), fraction = (transport.time - bounds.start) / (bounds.end - bounds.start);
+  $('current').textContent = time(transport.time, transport.paused && !!media.videoWidth);
+  overview.position(transport.time / active.duration);
   $('playhead').hidden = fraction < 0 || fraction > 1; $('playhead').style.left = `${clamp(fraction * 100, 0, 100)}%`;
 }
-function tick() { updatePosition(); if (!media.paused) frame = requestAnimationFrame(tick); }
+function tick() { updatePosition(); if (!transport.paused) frame = requestAnimationFrame(tick); }
 function seekTo(seconds: number, nudging = false) {
   if (!nudging) ++nudgeRevision;
   if (!ready || !active) return;
   const range = markers.activeRange();
   // Seeking outside a loop is an intentional way to leave it.
-  if (range && (seconds < range.start || seconds > range.end)) { active.loop = null; markers.render(); syncRange(); }
-  loopAudio.cancel(); media.currentTime = clamp(seconds, 0, media.duration); refreshOnResume = false; revealWaveTime(media.currentTime); updatePosition(); void flushSave();
+  const leave = range && (seconds < range.start || seconds > range.end);
+  if (leave) { active.loop = null; markers.render(); }
+  transport.seek(clamp(seconds, 0, media.duration));
+  if (leave) syncRange();
+  refreshOnResume = false; revealWaveTime(transport.time); updatePosition(); void flushSave();
 }
 async function togglePlay() {
   ++nudgeRevision;
   if (!ready || !enabled) return;
-  if (!media.paused) { pausePlayback(); return; }
+  if (starting || !transport.paused) { pausePlayback(); return; }
+  starting = true;
   const token = generation, request = ++playbackRequest;
   try {
-    await loopAudio.prepare();
+    await transport.prepare();
     if (token !== generation || request !== playbackRequest || !ready || !enabled) return;
     const range = markers.activeRange();
-    const restart = media.ended || (range && (media.currentTime < range.start || media.currentTime >= range.end));
+    const restart = media.ended || transport.time >= media.duration || (range && (transport.time < range.start || transport.time >= range.end));
     // A precise seek discards retained decoder audio before resuming from a pause.
     // Read the live position here so a seek during device preparation still wins.
     if (restart || refreshOnResume) {
-      loopAudio.cancel(); media.currentTime = restart ? range?.start ?? 0 : media.currentTime;
+      transport.seek(restart ? range?.start ?? 0 : transport.time);
       refreshOnResume = false;
     }
-    await media.play(); message();
-  } catch { message('could not play this file; try another format'); }
+    const valid = () => token === generation && request === playbackRequest && ready && enabled;
+    message();
+    await transport.play(transport.time, valid);
+    if (valid()) onPlay();
+  } catch {
+    if (request === playbackRequest) { pausePlayback(); message('could not play this file; try another format'); }
+  } finally { if (request === playbackRequest) starting = false; }
+}
+function onPlay() {
+  syncTransport(); cancelAnimationFrame(frame); tick();
 }
 function pausePlayback() {
-  ++playbackRequest;
-  const position = media.currentTime, playing = !media.paused;
-  loopAudio.reset(); media.pause();
-  // Pin the live clock before the browser's paused decoder can report an older
-  // seek position (notably for AAC in WebKit).
-  if (ready && playing && !media.ended) media.currentTime = position;
+  ++playbackRequest; starting = false;
+  transport.pause(); cancelAnimationFrame(frame); syncTransport(); updatePosition();
 }
 function nudgeFrame(direction: -1 | 1) {
   if (!ready || !active || !media.videoWidth || !enabled) return;
@@ -221,9 +295,9 @@ function nudgeFrame(direction: -1 | 1) {
       if (token !== generation || revision !== nudgeRevision || !enabled) return;
       stepper = new FrameStepper(session.playbackFile);
     }
-    const target = await stepper.step(media.currentTime, direction);
+    const target = await stepper.step(transport.time, direction);
     if (token !== generation || revision !== nudgeRevision || !enabled) return;
-    seekTo(target, true); $('current').textContent = time(media.currentTime, true);
+    seekTo(target, true); $('current').textContent = time(transport.time, true);
   }).catch(() => {
     if (token === generation && revision === nudgeRevision) message('frame stepping is unavailable for this file');
   });
@@ -267,7 +341,7 @@ function addFiles(files: File[], imported?: { provenance: Provenance; importId: 
   let rejected = 0;
   for (const file of files) {
     if (!file.size || (!/^(audio|video)\//.test(file.type) && !/\.(mp3|mp4|m4a|m4v|wav|wave|ogg|ogv|oga|opus|webm|flac|aac|mov|mkv|avi|aif|aiff|wma|wmv|mpeg|mpg|3gp|ts)$/i.test(file.name))) { rejected++; continue; }
-    const session: Session = { view: { zoom: 1, x: 0, y: 0 }, id: crypto.randomUUID(), file, playbackFile: file, url: URL.createObjectURL(file), position: 0, speed: Number(speed.value), pitchLocked: media.preservesPitch, volume: media.volume, muted: media.muted, duration: 0, marks: [], selected: null, loop: null, peaks: [], decoded: false };
+    const session: Session = { view: { zoom: 1, x: 0, y: 0 }, id: crypto.randomUUID(), file, playbackFile: file, url: URL.createObjectURL(file), position: 0, speed: Number(speed.value), pitchLocked: media.preservesPitch, transpose: 0, cents: 0, volume: media.volume, muted: media.muted, duration: 0, marks: [], selected: null, loop: null, peaks: [], decoded: false };
     if (imported) { session.provenance = imported.provenance; session.importId = imported.importId; }
     sessions.push(session); added.push(session);
   }
@@ -277,8 +351,10 @@ function addFiles(files: File[], imported?: { provenance: Provenance; importId: 
 function activate(session: Session | null) {
   if (active === session) return;
   ++nudgeRevision; stepper?.dispose(); stepper = null; nudgeQueue = Promise.resolve();
-  if (active && ready) { active.position = media.currentTime; active.volume = media.volume; active.muted = media.muted; }
-  loopAudio.reset(); setReady(false); videoView.bind(null); ++generation;
+  if (active && ready) { active.position = transport.time; active.volume = media.volume; active.muted = media.muted; }
+  ++playbackRequest; starting = false; transport.pause(); transport.setRecording();
+  analysis?.terminate(); analysis = undefined; detected = null; $('tuning').textContent = '';
+  setReady(false); videoView.bind(null); ++generation;
   conversion?.abort(); conversion = null; $('cancel-conversion').hidden = true;
   media.onloadedmetadata = null; media.onerror = null; media.pause(); cancelAnimationFrame(frame);
   if (decodeContext && decodeContext.state !== 'closed') void decodeContext.close().catch(() => {});
@@ -300,7 +376,7 @@ function activate(session: Session | null) {
   message(session ? 'opening file' : ''); renderTabs(); scheduleSave();
   if (!session) return;
   $('audio-name').textContent = session.file.name.replace(/\.[^.]+$/, '');
-  setSpeed(session.speed); media.volume = options.volume(); media.muted = session.muted; volume.value = String(session.muted ? 0 : session.volume);
+  setSpeed(session.speed); media.volume = options.volume(); media.muted = session.muted; transport.setVolume(options.volume()); volume.value = String(session.muted ? 0 : session.volume);
   let attemptedConversion = session.playbackFile !== session.file;
   media.onloadedmetadata = () => {
     if (token !== generation) return;
@@ -309,11 +385,11 @@ function activate(session: Session | null) {
     media.hidden = !media.videoWidth; $('audio-face').hidden = !!media.videoWidth; $('fullscreen').hidden = !media.videoWidth; videoView.bind(media.videoWidth ? session.view : null);
     $('duration').textContent = time(media.duration); media.currentTime = clamp(session.position, 0, media.duration);
     setSpeed(session.speed); markers.bind(session); renderWaveView(); updatePosition(); message();
-    if (!session.decoded) void decodeWave(session.playbackFile, token);
+    void decodeWave(session.playbackFile, token);
   };
   media.onerror = async () => {
     if (token !== generation) return;
-    setReady(false); videoView.bind(null); media.hidden = true; $('audio-face').hidden = true; $('fullscreen').hidden = true;
+    transport.pause(); transport.setRecording(); setReady(false); videoView.bind(null); media.hidden = true; $('audio-face').hidden = true; $('fullscreen').hidden = true;
     if (attemptedConversion) { $('drop-target').hidden = false; message('this browser cannot play the converted file'); return; }
     attemptedConversion = true;
     const controller = new AbortController(); conversion = controller; $('cancel-conversion').hidden = false;
@@ -331,6 +407,7 @@ function activate(session: Session | null) {
   media.src = session.url; media.load();
 }
 function drawWave() {
+  overview.draw(peaks, getComputedStyle(host).getPropertyValue('--text'));
   const rect = canvas.getBoundingClientRect();
   const scale = Math.min(window.devicePixelRatio || 1, 2);
   canvas.width = rect.width * scale; canvas.height = rect.height * scale;
@@ -349,14 +426,24 @@ function drawWave() {
 async function decodeWave(file: File, token: number) {
   // Playback never depends on decoding a whole file into memory.
   // Bound visualization memory for long recordings / large video files.
-  if (file.size > 64 * 1024 * 1024 || media.duration > 15 * 60) return;
+  if (file.size > 64 * 1024 * 1024 || media.duration > 15 * 60) {
+    transport.setRecording(undefined, file);
+    return;
+  }
   $('wave-status').textContent = 'reading waveform';
   let context: AudioContext | null = null;
   try {
     context = new AudioContext(); decodeContext = context;
     const buffer = await context.decodeAudioData(await file.arrayBuffer());
     if (token !== generation) return;
+    if (Math.abs(buffer.duration - media.duration) < .25) transport.setRecording(buffer);
+    else transport.setRecording(undefined, file);
     const channel = buffer.getChannelData(0);
+    if (typeof Worker !== 'undefined') {
+      try { analyze(buffer, token); }
+      catch { $('tuning').textContent = 'tuning unavailable'; }
+    }
+    if (active?.decoded) return;
     const bins = Math.min(32000, channel.length);
     peaks = Array.from({ length: bins }, (_, i) => {
       const start = Math.floor(i * channel.length / bins);
@@ -370,7 +457,7 @@ async function decodeWave(file: File, token: number) {
     peaks = peaks.map(value => value / max);
     if (active) { active.peaks = peaks; active.decoded = true; }
     drawWave();
-  } catch { /* A seekable timeline remains when waveform decoding is unavailable. */ }
+  } catch { if (token === generation) transport.setRecording(undefined, file); }
   finally {
     if (context && context.state !== 'closed') await context.close().catch(() => {});
     if (decodeContext === context) decodeContext = null;
@@ -390,12 +477,12 @@ for (const id of ['open-top', 'drop-files', 'open-empty-file', 'open-dialog-file
 $('sidebar-toggle').addEventListener('click', () => setSidebar($('sidebar-toggle').getAttribute('aria-expanded') !== 'true'));
 $('sidebar-backdrop').addEventListener('click', () => setSidebar(false));
 $('play').addEventListener('click', () => void togglePlay());
-media.addEventListener('play', () => { syncTransport(); cancelAnimationFrame(frame); tick(); });
-media.addEventListener('pause', () => { refreshOnResume = ready && !media.ended; syncTransport(); cancelAnimationFrame(frame); updatePosition(); scheduleSave(); });
+media.addEventListener('play', onPlay);
+media.addEventListener('pause', () => { if (transport.buffered) return; refreshOnResume = ready && !media.ended; syncTransport(); cancelAnimationFrame(frame); updatePosition(); scheduleSave(); });
 media.addEventListener('timeupdate', updatePosition);
 
 $('frame-back').addEventListener('click', () => nudgeFrame(-1)); $('frame-forward').addEventListener('click', () => nudgeFrame(1));
-$('back').addEventListener('click', () => seekTo(media.currentTime - 5)); $('forward').addEventListener('click', () => seekTo(media.currentTime + 5));
+$('back').addEventListener('click', () => seekTo(transport.time - 5)); $('forward').addEventListener('click', () => seekTo(transport.time + 5));
 $('loop-back').addEventListener('click', () => jumpLoop(-1)); $('loop-forward').addEventListener('click', () => jumpLoop(1));
 seek.addEventListener('input', () => seekTo(Number(seek.value)));
 $('wave-zoom-in').addEventListener('click', () => zoomWaveform(waveState().zoom * 2));
@@ -422,36 +509,71 @@ $('waveform').addEventListener('keydown', event => {
   else return;
   event.preventDefault(); event.stopPropagation();
 });
+for (const field of [transpose, cents]) {
+  const change = (delta: number) => {
+    if (delta) field.value = String(Number(field.value) + delta);
+    setPitch(Number(transpose.value), Number(cents.value));
+  };
+  $(field.id + '-down').addEventListener('click', () => change(-1));
+  $(field.id + '-up').addEventListener('click', () => change(1));
+  field.addEventListener('change', () => change(0));
+  field.addEventListener('keydown', e => { if (e.key === 'Enter') field.blur(); });
+}
+$('pitch-reset').addEventListener('click', () => setPitch(0, 0));
+$('snap').addEventListener('click', () => {
+  const fine = correction(detected);
+  if (fine === null) return;
+  setPitchLocked(true); setPitch(active?.transpose ?? 0, fine);
+});
 $('pitch-lock').addEventListener('click', () => setPitchLocked(!media.preservesPitch));
 speed.addEventListener('input', () => setSpeed(Number(speed.value))); speedNumber.addEventListener('change', () => setSpeed(Number(speedNumber.value)));
 $('slower').addEventListener('click', () => setSpeed(Number(speed.value) - 5)); $('faster').addEventListener('click', () => setSpeed(Number(speed.value) + 5));
 root.querySelectorAll<HTMLButtonElement>('[data-speed]').forEach(b => b.addEventListener('click', () => setSpeed(Number(b.dataset.speed))));
-volume.addEventListener('input', () => { media.volume = Number(volume.value); media.muted = false; options.onVolume(media.volume); });
+volume.addEventListener('input', () => { media.volume = Number(volume.value); media.muted = false; options.onVolume(Number(volume.value)); });
 $('mute').addEventListener('click', () => { media.muted = !media.muted; });
 media.addEventListener('volumechange', () => {
-  $('mute').textContent = media.muted || !media.volume ? 'muted' : 'volume'; $('mute').setAttribute('aria-label', media.muted ? 'unmute' : 'mute'); volume.value = String(media.muted ? 0 : media.volume);
+  transport.setVolume(options.volume());
+  $('mute').textContent = media.muted || !media.volume ? 'muted' : 'volume'; $('mute').setAttribute('aria-label', media.muted ? 'unmute' : 'mute'); volume.value = String(media.muted ? 0 : options.volume());
   if (active) { active.volume = media.volume; active.muted = media.muted; scheduleSave(); }
 });
-$('add-checkpoint').addEventListener('click', () => markers.add('checkpoint', media.currentTime));
-$('add-range').addEventListener('click', () => markers.add('range', media.currentTime));
+$('add-checkpoint').addEventListener('click', () => markers.add('checkpoint', transport.time));
+$('add-range').addEventListener('click', () => markers.add('range', transport.time));
 for (const [open, dialogId, close] of [['shortcuts', 'keys-dialog', 'close-keys'], ['policy', 'policy-dialog', 'close-policy']]) {
   const dialog = $<HTMLDialogElement>(dialogId);
   $(open).addEventListener('click', () => dialog.showModal()); $(close).addEventListener('click', () => dialog.close());
   dialog.addEventListener('click', event => { if (event.target === dialog) { const r = dialog.getBoundingClientRect(); if (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom) dialog.close(); } });
 }
 $('fullscreen').addEventListener('click', async () => { try { if (root.fullscreenElement) await document.exitFullscreen(); else await $('stage').requestFullscreen(); } catch { message('fullscreen is unavailable in this browser'); } });
-scope.addEventListener('keydown', event => {
-  if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || root.querySelector('dialog[open]') || document.querySelector('dialog[open]') || (event.target as HTMLElement).matches('input, textarea, select, [contenteditable=true]')) return;
-  if (event.code === 'Space' && (event.target as HTMLElement).closest('button,a')) return;
+let tabFocus = false;
+document.addEventListener('pointerdown', () => { tabFocus = false; }, true);
+function shortcut(event: KeyboardEvent) {
+  if (event.key === 'Tab') tabFocus = true;
+  if (!enabled || event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey ||
+      root.querySelector('dialog[open]') || document.querySelector('dialog[open]')) return;
+  const target = event.composedPath()[0] as HTMLElement;
+  if (target.closest?.('input:not([type=range]), textarea, select, [contenteditable]:not([contenteditable=false])')) return;
+  if (target.matches?.('input[type=range]') && event.key.startsWith('Arrow') && !event.shiftKey && (tabFocus || target.id !== 'seek')) return;
+  // Pointer clicks leave buttons focused in Chromium. Space is the transport
+  // shortcut there, but a button reached with Tab keeps native activation.
+  if (event.key === ' ' && tabFocus && target.closest?.('button,a')) return;
+  if (event.repeat && !['ArrowLeft', 'ArrowRight', '[', ']', ',', '.'].includes(event.key)) {
+    if (event.key === ' ') event.preventDefault();
+    return;
+  }
   if (event.shiftKey && event.key.toLowerCase() === 'o') {
     event.preventDefault(); importer.open(); return;
   }
   if (event.shiftKey && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
     event.preventDefault(); jumpLoop(event.key === 'ArrowLeft' ? -1 : 1); return;
   }
-  const actions: Record<string, () => void> = { ',': () => nudgeFrame(-1), '.': () => nudgeFrame(1), ' ': () => void togglePlay(), ArrowLeft: () => seekTo(media.currentTime - 5), ArrowRight: () => seekTo(media.currentTime + 5), '[': () => setSpeed(Number(speed.value) - 5), ']': () => setSpeed(Number(speed.value) + 5), c: () => { if (ready) markers.add('checkpoint', media.currentTime); }, r: () => { if (ready) markers.add('range', media.currentTime); }, l: () => markers.toggleSelected(), o: () => fileInput.click(), m: () => { media.muted = !media.muted; } };
-  const action = actions[event.key.length === 1 ? event.key.toLowerCase() : event.key]; if (action) { event.preventDefault(); action(); }
-});
+  const actions: Record<string, () => void> = { ',': () => nudgeFrame(-1), '.': () => nudgeFrame(1), ' ': () => void togglePlay(), ArrowLeft: () => seekTo(transport.time - 5), ArrowRight: () => seekTo(transport.time + 5), '[': () => setSpeed(Number(speed.value) - 5), ']': () => setSpeed(Number(speed.value) + 5), c: () => { if (ready) markers.add('checkpoint', transport.time); }, r: () => { if (ready) markers.add('range', transport.time); }, l: () => markers.toggleSelected(), o: () => fileInput.click(), m: () => { media.muted = !media.muted; } };
+  const key = event.code === 'Space' ? ' ' : event.key.length === 1 ? event.key.toLowerCase() : event.key;
+  const action = actions[key]; if (action) { event.preventDefault(); action(); }
+}
+// Composed browser events reach the document even with focus outside the shadow
+// root. Local, non-composed events are handled only inside the player.
+scope.addEventListener('keydown', event => { if (!event.composed) shortcut(event); });
+document.addEventListener('keydown', shortcut);
 const hasFiles = (event: DragEvent) => event.dataTransfer?.types.includes('Files');
 document.addEventListener('dragenter', event => { if (!enabled) return; if (hasFiles(event)) { event.preventDefault(); dragging++; $('drag-overlay').hidden = false; } });
 document.addEventListener('dragover', event => { if (!enabled) return; if (hasFiles(event) || event.dataTransfer?.types.includes('text/uri-list')) { event.preventDefault(); if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy'; } });
@@ -470,7 +592,7 @@ new ResizeObserver(drawWave).observe(canvas);
 window.addEventListener('pagehide', () => { conversion?.abort(); pausePlayback(); void flushSave(); });
 document.addEventListener('visibilitychange', () => { if (document.hidden) { pausePlayback(); void flushSave(); } });
 $('exit-mode').addEventListener('click', options.onExit);
-window.addEventListener('velhoksi:volume', () => { media.volume = options.volume(); });
+window.addEventListener('velhoksi:volume', () => { media.volume = options.volume(); transport.setVolume(options.volume()); });
 new MutationObserver(drawWave).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
 setPitchLocked(read('pitchLocked') !== 'false');
 setSpeed(Number(read('speed') || 100));
@@ -479,7 +601,7 @@ setSidebar(innerWidth > 760 && read('sidebar') !== 'false'); renderTabs();
 $('storage-status').textContent = 'restoring files';
 const restored = storage.load().then(saved => {
   // Files dropped during restoration remain active; restored files are prepended.
-  const tabs: Session[] = saved.tabs.map(tab => ({ ...tab, pitchLocked: tab.pitchLocked ?? true, url: URL.createObjectURL(tab.playbackFile), peaks: [], decoded: false }));
+  const tabs: Session[] = saved.tabs.map(tab => ({ ...tab, pitchLocked: tab.pitchLocked ?? true, transpose: tab.transpose ?? 0, cents: tab.cents ?? 0, url: URL.createObjectURL(tab.playbackFile), peaks: [], decoded: false }));
   sessions.unshift(...tabs);
   if (!active) activate(tabs.find(tab => tab.id === saved.active) ?? tabs[0] ?? null);
   else renderTabs();
@@ -492,7 +614,7 @@ type PlayerTool = { name: string; description: string; inputSchema: object; anno
 const context = (document as Document & { modelContext?: { registerTool: (tool: PlayerTool, options: { signal: AbortSignal }) => void | Promise<void> } }).modelContext;
 const lifecycle = new AbortController();
 function playerState() {
-  return { storage: $('storage-status').textContent, ready, paused: media.paused, speedPercent: Number(speed.value), pitchPreserved: media.preservesPitch, loopAudio: loopAudio.status, currentTime: media.currentTime, duration: active?.duration ?? 0, activeTab: active?.id ?? null, tabs: sessions.map(s => ({ id: s.id, name: s.file.name, position: s.position, speed: s.speed, marks: s.marks, loop: s.loop, view: s.view })) };
+  return { storage: $('storage-status').textContent, ready, paused: transport.paused, speedPercent: Number(speed.value), pitchPreserved: media.preservesPitch, transpose: active?.transpose, cents: active?.cents, detectedCents: detected, loopAudio: { ...transport.fallback.status, buffered: transport.buffered }, currentTime: transport.time, duration: active?.duration ?? 0, activeTab: active?.id ?? null, tabs: sessions.map(s => ({ id: s.id, name: s.file.name, position: s.position, speed: s.speed, transpose: s.transpose, cents: s.cents, marks: s.marks, loop: s.loop, view: s.view })) };
 }
 if (context?.registerTool) {
   const tools: PlayerTool[] = [

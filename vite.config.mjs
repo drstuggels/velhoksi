@@ -17,10 +17,12 @@ export default defineConfig({
     name: 'local-converter-assets',
     generateBundle() {
       this.emitFile({ type: 'asset', fileName: 'licenses/mediabunny.txt', source: readFileSync('node_modules/mediabunny/LICENSE', 'utf8') });
+      // Keep the worklet intact. Its processor must also load outside the Vite bundle.
+      this.emitFile({ type: 'asset', fileName: 'stretch.mjs', source: readFileSync('node_modules/signalsmith-stretch/SignalsmithStretch.mjs', 'utf8') });
       const wasm = readFileSync(require.resolve('@ffmpeg/core/wasm'));
       const midpoint = Math.ceil(wasm.length / 2);
       for (let part = 0; part < 2; part++) this.emitFile({ type: 'asset', fileName: `codec/core-${part}.bin`, source: wasm.subarray(part * midpoint, (part + 1) * midpoint) });
-      for (const name of ['ffmpeg', 'core']) this.emitFile({ type: 'asset', fileName: `licenses/${name}.txt`, source: readFileSync(`wait-player/licenses/${name}.txt`, 'utf8') });
+      for (const name of ['ffmpeg', 'core', 'fft', 'signalsmith-stretch']) this.emitFile({ type: 'asset', fileName: `licenses/${name}.txt`, source: readFileSync(`wait-player/licenses/${name}.txt`, 'utf8') });
     },
   }],
 });

@@ -27,3 +27,46 @@ main{max-width:1360px;align-self:start}.player{min-width:0}.stage.has-video{min-
 
 /* All timeline layers share the same visible time window and horizontal inset. */
 .wave-toolbar{display:flex;justify-content:space-between;align-items:center;gap:12px;margin:12px 0;font:.75rem 'IBM Plex Mono',monospace}.wave-zoom{display:flex;align-items:center;gap:4px}.wave-zoom button,.wave-navigation button{min-width:32px;height:32px;padding:0 8px}.wave-zoom output{min-width:44px;text-align:center}.waveform{margin:0 12px;overflow:clip}#marker-lanes{overflow:clip}.marker-track[data-start-outside] .range-handle.start,.marker-track[data-end-outside] .range-handle.end{display:none}.wave-window-times{display:flex;justify-content:space-between;gap:8px;margin-top:12px;font:.7rem 'IBM Plex Mono',monospace;color:var(--muted)}.wave-navigation{display:flex;align-items:center;gap:12px;margin-top:6px}#wave-pan{flex:1;min-width:0;width:100%;margin:0}.wave-navigation button{font:1rem 'IBM Plex Mono',monospace}
+
+/* The full-track navigator doubles as a viewfinder for the detailed waveform. */
+.wave-navigation{gap:8px}
+.wave-navigation button{height:42px}
+#overview{position:relative;flex:1;min-width:0;height:44px;background:var(--bg);border:1px solid var(--soft);cursor:crosshair;touch-action:none;user-select:none;isolation:isolate;overflow:hidden}
+#overview:focus-within{outline:2px solid var(--accent);outline-offset:3px}
+#overview-wave{height:100%;opacity:.8;background:linear-gradient(var(--soft),var(--soft)) center/100% 1px no-repeat}
+#overview-view{position:absolute;inset-block:0;border:1px solid var(--accent);background:var(--glow);box-shadow:0 0 0 100vmax color-mix(in srgb,var(--bg) 67%,transparent);cursor:grab}
+#overview:active #overview-view{cursor:grabbing}
+#overview-view i{position:absolute;top:-1px;bottom:-1px;width:24px;cursor:ew-resize}
+#overview-view i[data-edge=start]{right:100%;margin-right:clamp(2px,25%,10px)}
+#overview-view i[data-edge=end]{left:100%;margin-left:clamp(2px,25%,10px)}
+#overview-view:before,#overview-view:after{content:'';position:absolute;inset-block:-1px;width:6px;pointer-events:none;background:linear-gradient(var(--bg),var(--bg)) center/2px 13px no-repeat,var(--accent)}
+#overview-view:before{left:-3px}
+#overview-view:after{right:-3px}
+#overview-head{position:absolute;top:0;bottom:0;width:2px;pointer-events:none;background:var(--text);box-shadow:0 0 2px var(--bg)}
+#overview #wave-pan{position:absolute;inset:0;height:100%;opacity:0;pointer-events:none}
+.wave-window-times output{color:var(--accent)}
+.pitch-controls{margin-top:18px;padding-top:12px;border-top:1px solid var(--soft)}
+.pitch-row,.tuning-row{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-top:8px}
+.pitch-row label{font-size:.875rem}
+.pitch-step{display:flex;align-items:center;font:1rem 'IBM Plex Mono',monospace}
+.pitch-step button{width:38px;height:38px;font-size:1.125rem}
+.pitch-step input{color:var(--text);background:transparent;text-align:right;font:inherit;width:4.7ch;border:0;padding:0;appearance:textfield}
+.pitch-step input::-webkit-inner-spin-button,.pitch-step input::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
+.pitch-step span{font-size:.75rem;color:var(--muted);width:3.4ch;margin-left:4px}
+.tuning-row,#pitch-reset{font:.75rem 'IBM Plex Mono',monospace;color:var(--muted)}
+#snap{padding:9px 6px;background:var(--glow);color:var(--accent);border-color:var(--accent)}
+#snap:hover{background:var(--accent);color:var(--bg)}
+@media(max-width:650px){
+  .stage:has(#audio-face:not([hidden])){min-height:0}
+  #audio-face{padding:18px 14px;gap:6px}
+  #audio-name{font-size:1.25rem}
+  .play-controls:has(.frame-step:disabled){grid-template-columns:1fr 1.2fr 2fr 1.2fr 1fr}
+  .frame-step:disabled{display:none}
+  .play-controls .play{padding:0 2px}
+  .pitch-step button,.wave-zoom button,.step{min-width:40px;height:40px}
+  .wave-window-times{font-size:.65rem}
+}
+@media(max-width:390px){.play-controls:has(.frame-step:enabled) #play-label{display:none}}
+@media(min-width:1101px){
+  .settings-grid,#workspace[data-video-layout=wide] .settings-grid{grid-template-columns:minmax(300px,.85fr) minmax(0,1.5fr)}
+}
