@@ -280,7 +280,8 @@ export class Transport {
     if (playing && Number.isFinite(this.media.duration)) this.media.currentTime = Math.min(position, this.media.duration);
   }
   seek(seconds: number) {
-    this.fallback.cancel();
+    if (this.paused) this.fallback.reset();
+    else this.fallback.cancel();
     this.media.currentTime = seconds;
     this.readRange(this.range());
     if (this.voice) this.start(seconds);

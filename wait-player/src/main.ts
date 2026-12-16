@@ -74,7 +74,7 @@ let peaks: number[] = [], decodeContext: AudioContext | null = null, conversion:
 let tabFocus = false;
 const keyboardFocus = () => tabFocus;
 const videoView = new VideoView(root, media, () => void togglePlay(), () => scheduleSave(), keyboardFocus);
-const markers = new MarkerEditor($('marker-lanes'), $('marks-list'), syncRange, seekTo, message, keyboardFocus, waveBounds);
+const markers = new MarkerEditor($('marker-lanes'), $('marks-list'), syncRange, seekTo, message, keyboardFocus, waveBounds, revealWaveTime);
 let analysis: Worker | undefined, detected: number | null = null, pitchUnavailable = false;
 const transport = new Transport(media, () => ready ? markers.activeRange() : undefined, () => {
   syncTransport(); updatePosition();

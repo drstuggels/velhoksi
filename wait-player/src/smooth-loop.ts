@@ -14,6 +14,9 @@ export class SmoothLoop {
   private context: AudioContext | null = null;
   private gain: GainNode | null = null;
   private output?: (context: AudioContext) => AudioNode;
+  // A paused seek to the file end can also fire 'ended'. Only a stream
+  // that was actually playing may wrap and restart the media element.
+  private streaming = false;
   private poll = 0;
   private pending = 0;
   private revision = 0;
@@ -26,7 +29,11 @@ export class SmoothLoop {
   constructor(media: HTMLMediaElement, getRange: () => LoopRange | undefined, createContext = () => new AudioContext(), clock = browserClock, output?: (context: AudioContext) => AudioNode) {
     this.output = output;
     this.media = media; this.getRange = getRange; this.createContext = createContext; this.clock = clock;
-    media.addEventListener('playing', () => { this.finishSeek(); this.startPolling(); });
+    media.addEventListener('playing', () => {
+      if (media.paused) return;
+      this.streaming = true;
+      this.finishSeek(); this.startPolling();
+    });
     media.addEventListener('pause', () => { if (!media.ended) this.reset(); });
     media.addEventListener('ended', () => { this.check(); });
     media.addEventListener('ratechange', () => { this.cancel(); this.check(); });
@@ -50,6 +57,7 @@ export class SmoothLoop {
     return { enabled: !!this.gain, context: this.context?.state ?? 'not-started', phase: this.phase, transitions: this.transitions, lastSeekGain: this.lastSeekGain };
   }
   reset() {
+    this.streaming = false;
     this.clock.clear(this.poll); this.poll = 0; this.key = ''; this.cancel();
   }
   /** Invalidate a pending jump before manual seeks, file switches or loop edits. */
@@ -61,6 +69,7 @@ export class SmoothLoop {
     }
   }
   check() {
+    if (!this.streaming) return;
     const range = this.getRange();
     const key = range ? `${range.start}:${range.end}:${this.media.playbackRate}` : '';
     if (key !== this.key) { this.key = key; this.cancel(); }

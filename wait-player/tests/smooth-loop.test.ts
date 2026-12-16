@@ -77,3 +77,19 @@ test('loops ending at EOF restart through the same silent seek', async () => {
   f.media.ended = true; f.media.paused = true; f.media.dispatchEvent(new Event('pause')); f.media.dispatchEvent(new Event('ended')); f.advance(45);
   assert.equal(f.seeks.length, 1); assert.equal(f.seeks[0].gain, 0); assert.equal(f.media.playCalls, 2); assert.equal(f.param.value, 1);
 });
+
+test('a paused seek to EOF stays paused even after the audio graph has been used', async () => {
+  const f = fixture();
+  await f.loop.prepare(); await f.media.play();
+  f.media.paused = true;
+  f.media.dispatchEvent(new Event('pause'));
+  f.media.position = .423;
+  f.media.ended = true;
+  f.media.dispatchEvent(new Event('seeked'));
+  f.media.dispatchEvent(new Event('ended'));
+  f.loop.check(); f.advance(250);
+  assert.equal(f.media.playCalls, 1);
+  assert.equal(f.media.paused, true);
+  assert.equal(f.seeks.length, 0);
+  assert.equal(f.media.currentTime, .423);
+});

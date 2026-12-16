@@ -107,5 +107,65 @@ for (const engine of [chromium, webkit]) {
     }
     await page.keyboard.press('Space');
     assert.equal(await root.locator('#play-label').textContent(), 'play');
+
+    // After using the audio graph, a paused seek to the file end can emit
+    // the same 'ended' event as natural playback. It must not wrap or play.
+    await root.locator('#wave-zoom-fit').click();
+    const seek = async seconds => page.evaluate(value => {
+      el('#seek').value = value;
+      el('#seek').dispatchEvent(new Event('input'));
+    }, seconds);
+    await seek(13);
+    await page.keyboard.press('r');
+    await page.keyboard.press('l');
+    await page.keyboard.press('Shift+ArrowRight');
+    await page.waitForFunction(() => el('#media').ended && !el('#media').seeking);
+    await page.waitForTimeout(250); // Allow pending fade/seek callbacks to fire.
+    assert.equal(await root.locator('#play-label').textContent(), 'play');
+    assert.equal(Number(await root.locator('#seek').inputValue()), 16);
+    for (const direction of ['Left', 'Right']) {
+      const expected = direction === 'Left' ? [13, 1.25, 1, 1] : [1.25, 13, 16, 16];
+      for (const boundary of expected) {
+        await page.keyboard.press('Shift+Arrow' + direction);
+        assert.equal(Number(await root.locator('#seek').inputValue()), boundary);
+      }
+    }
+
+    // Only the checkpoint is visible in the first half-second at 32×.
+    await seek(0);
+    await page.keyboard.press('c');
+    for (let i = 0; i < 5; i++) await root.locator('#wave-zoom-in').click();
+    await root.locator('#seek').focus();
+    await page.keyboard.press('Tab');
+    const focused = selector => page.evaluate(s => el(s).getRootNode().activeElement === el(s), selector);
+    assert.ok(await focused('.checkpoint .marker-body'));
+    await page.keyboard.press('PageUp');
+    await page.keyboard.press('ArrowRight');
+    assert.ok(await focused('.checkpoint .marker-body'));
+    assert.equal(await root.locator('.mark-row.checkpoint [data-time=start]').inputValue(), '0:01.100');
+    assert.equal(await root.locator('#media').evaluate(media => media.currentTime), 0);
+    assert.ok(await root.locator('.checkpoint .marker-body').isVisible());
+    // Test both ends independently. Recenter between edits so the handle
+    // starts in view and a one-second nudge takes it beyond the viewport.
+    for (const [part, time, step, arrow, stamp] of [
+      ['start', 1, 'PageDown', 'ArrowRight', '0:00.100'],
+      ['end', 1.25, 'PageUp', 'ArrowLeft', '0:02.150'],
+    ]) {
+      await root.locator('#wave-zoom-fit').click();
+      await seek(time);
+      for (let i = 0; i < 5; i++) await root.locator('#wave-zoom-in').click();
+      const handle = '.marker-lane:first-child .range-handle.' + part;
+      await root.locator('#seek').focus();
+      await page.keyboard.press('Tab');
+      assert.ok(await focused('.marker-lane:first-child .marker-body'));
+      await page.keyboard.press('Tab');
+      assert.ok(await focused(handle));
+      await page.keyboard.press(step);
+      await page.keyboard.press(arrow);
+      assert.ok(await focused(handle));
+      assert.equal((await times())[part === 'start' ? 0 : 1], stamp);
+      assert.equal(await root.locator('#media').evaluate(media => media.currentTime), time);
+    }
+    console.log(engine.name(), 'paused EOF, adjacent boundaries and zoomed keyboard editing passed');
   } finally { await browser.close(); }
 }

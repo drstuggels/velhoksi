@@ -7,9 +7,12 @@ test('loop navigation uses containing ranges and adjacent boundaries in timeline
   const later = { ...range, id: 'later', start: 10, end: 14 };
   const checkpoint: Mark = { ...range, id: 'point', kind: 'checkpoint', start: 9, end: 9 };
   const marks = [later, checkpoint, range];
-  for (const position of [3, 5, 7]) {
-    assert.equal(loopBoundary(marks, position, -1, null, null), 3);
-    assert.equal(loopBoundary(marks, position, 1, null, null), 7);
+  assert.equal(loopBoundary(marks, 5, -1, null, null), 3);
+  assert.equal(loopBoundary(marks, 5, 1, null, null), 7);
+  const edges = [3, 7, 10, 14];
+  for (const [i, position] of edges.entries()) {
+    assert.equal(loopBoundary(marks, position, -1, null, null), edges[i - 1] ?? null);
+    assert.equal(loopBoundary(marks, position, 1, null, null), edges[i + 1] ?? null);
   }
   assert.equal(loopBoundary(marks, 8, -1, null, null), 7);
   assert.equal(loopBoundary(marks, 8, 1, null, null), 10);
@@ -19,6 +22,15 @@ test('loop navigation uses containing ranges and adjacent boundaries in timeline
   assert.equal(loopBoundary(marks, 16, 1, null, null), null);
   assert.equal(loopBoundary([checkpoint], 8, 1, null, null), null);
 });
+test('a shared edge or a rounded seek cannot trap navigation on the same boundary', () => {
+  const next = { ...range, id: 'next', start: range.end, end: 9 };
+  for (const position of [6.99999, 7, 7.00001]) {
+    assert.equal(loopBoundary([range, next], position, 1, range.id, range.id), 9);
+    assert.equal(loopBoundary([range, next], position, -1, next.id, next.id), 3);
+  }
+  assert.equal(loopBoundary([range], 6.999, 1, null, null), 7);
+});
+
 test('overlapping ranges prefer the enabled loop, selected range, then smallest range', () => {
   const inner = { ...range, id: 'inner', start: 4, end: 6 };
   const marks = [range, inner];
