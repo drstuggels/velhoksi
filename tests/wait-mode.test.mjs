@@ -4,7 +4,7 @@ import { JSDOM } from 'jsdom';
 import { IDBFactory } from 'fake-indexeddb';
 import { createWait } from '../wait/player.mjs';
 
-function setup({ factory, files = [new File(['tone'], 'one.wav', { type: 'audio/wav' }), new File(['tone'], 'two.wav', { type: 'audio/wav' })] } = {}) {
+function setup({ factory, video = false, files = [new File(['tone'], 'one.wav', { type: 'audio/wav' }), new File(['tone'], 'two.wav', { type: 'audio/wav' })] } = {}) {
   globalThis.indexedDB = factory;
   const dom = new JSDOM('<input id="volume" value="parent"><section id="wait"></section>', { url: 'https://velhoksi.test/', pretendToBeVisual: true });
   const w = dom.window;
@@ -30,7 +30,7 @@ function setup({ factory, files = [new File(['tone'], 'one.wav', { type: 'audio/
   const app = createWait(host, { onExit: () => { exits++; app.deactivate(); }, volume: () => volume, onVolume: value => { volume = value; window.dispatchEvent(new w.Event('velhoksi:volume')); } });
   const root = host.shadowRoot;
   const media = root.querySelector('video');
-  Object.defineProperties(media, { duration: { value: 16 }, videoWidth: { value: 0 }, readyState: { value: 4 } });
+  Object.defineProperties(media, { duration: { value: 16 }, videoWidth: { value: video ? 640 : 0 }, videoHeight: { value: video ? 360 : 0 }, readyState: { value: 4 } });
   const input = root.querySelector('#file-input');
   // Node's File produces valid local blob URLs without a network or real decoder.
   Object.defineProperty(input, 'files', { value: files });
@@ -285,4 +285,77 @@ test('transpose, cents and pitch lock are independent and saved per file', async
     assert.equal(second.app.state().transpose, 0);
     assert.equal(second.app.state().cents, 0);
   } finally { second.app.deactivate(); await second.app.saved(); second.dom.window.close(); }
+});
+
+test('transport arrows leave selected markers, edges, sliders and zoomed video intact', () => {
+  const { dom, w, root, app, media } = setup({ video: true });
+  const key = (selector, key, extra = {}) => root.querySelector(selector).dispatchEvent(
+    new w.KeyboardEvent('keydown', { key, composed: true, bubbles: true, cancelable: true, ...extra }));
+  try {
+    app.activate();
+    const viewport = root.querySelector('#video-viewport');
+    Object.defineProperties(viewport, { clientWidth: { value: 640 }, clientHeight: { value: 360 } });
+    root.querySelector('#zoom-in').click();
+    assert.ok(viewport.classList.contains('zoomed'));
+    media.currentTime = 3;
+    root.querySelector('#add-range').click();
+    root.querySelector('.mark-loop').click();
+    media.currentTime = 5;
+    root.querySelector('#add-checkpoint').click();
+    const snapshot = () => {
+      const { loop, marks, view, speed } = app.state().tabs[0];
+      return structuredClone({ loop, marks, view, speed });
+    };
+    const before = snapshot();
+    for (const selector of ['.range .marker-body', '.range-handle.start', '.range-handle.end',
+      '.checkpoint .marker-body', '#speed', '#volume', '#seek', '#wave-pan', '#video-viewport']) {
+      for (const tab of [false, true]) {
+        if (tab) key(selector, 'Tab');
+        else document.dispatchEvent(new w.Event('pointerdown'));
+        media.currentTime = 5;
+        key(selector, 'ArrowLeft', { shiftKey: true });
+        assert.equal(media.currentTime, 3, selector);
+        key(selector, 'ArrowRight', { shiftKey: true });
+        assert.equal(media.currentTime, 7, selector);
+        assert.deepEqual(snapshot(), before, selector);
+      }
+    }
+    key('#video-viewport', 'ArrowRight');
+    assert.ok(snapshot().view.x < 0, 'Tab still allows panning');
+    key('#video-viewport', '0', { metaKey: true });
+    assert.equal(snapshot().view.zoom, before.view.zoom);
+  } finally { app.deactivate(); dom.window.close(); }
+});
+
+test('marker editing requires keyboard focus and ignores modified and repeated delete keys', () => {
+  const { dom, w, root, app, media } = setup();
+  const key = (selector, key, extra = {}) => root.querySelector(selector).dispatchEvent(
+    new w.KeyboardEvent('keydown', { key, bubbles: true, composed: true, cancelable: true, ...extra }));
+  const edges = () => app.state().tabs[0].marks.map(m => [m.start, m.end]);
+  try {
+    app.activate();
+    media.currentTime = 4;
+    root.querySelector('#add-range').click();
+    key('.marker-body', 'ArrowRight');
+    assert.equal(media.currentTime, 9);
+    key('.range-handle.end', 'ArrowLeft');
+    assert.equal(media.currentTime, 4);
+    key('.marker-body', 'PageUp');
+    key('.marker-body', 'Tab');
+    key('.range-handle.end', 'ArrowLeft', { ctrlKey: true });
+    key('.marker-body', 'Backspace', { metaKey: true });
+    key('.marker-body', 'Delete', { repeat: true });
+    key('[role=tab]', 'Delete', { repeat: true });
+    key('[role=tab]', 'Delete', { altKey: true });
+    assert.equal(app.state().tabs.length, 2);
+    assert.deepEqual(edges(), [[4, 8]]);
+    key('.range-handle.end', 'ArrowRight');
+    assert.deepEqual(edges(), [[4, 8.1]]);
+    key('.marker-body', 'PageUp');
+    assert.deepEqual(edges(), [[5, 9.1]]);
+    assert.equal(media.currentTime, 4);
+    key('.mark-name', 'ArrowRight', { shiftKey: true });
+    key('#speed-number', 'ArrowLeft', { shiftKey: true });
+    assert.equal(media.currentTime, 4, 'editing text must not seek');
+  } finally { app.deactivate(); dom.window.close(); }
 });

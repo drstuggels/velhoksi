@@ -5,7 +5,7 @@ export class MarkerEditor {
   private state: MarkerState | null = null;
   private dragging = false;
   private cancelDrag: (() => void) | null = null;
-  constructor(private lanes: HTMLElement, private list: HTMLElement, private changed: () => void, private seek: (seconds: number) => void, private report: (text: string) => void, private viewport?: () => { start: number; end: number }) {}
+  constructor(private lanes: HTMLElement, private list: HTMLElement, private changed: () => void, private seek: (seconds: number) => void, private report: (text: string) => void, private keyboardFocus: () => boolean, private viewport?: () => { start: number; end: number }) {}
   get isDragging() { return this.dragging; }
   bind(state: MarkerState | null) { this.cancelDrag?.(); this.state = state; this.render(); }
   add(kind: Mark['kind'], position: number) {
@@ -79,7 +79,7 @@ export class MarkerEditor {
   }
   private attachDrag(button: HTMLButtonElement, mark: Mark, part: Part, lane: HTMLElement, track: HTMLElement) {
     button.addEventListener('pointerdown', event => {
-      if (event.button !== 0 || !this.state) return;
+      if (event.button !== 0 || !this.state || this.dragging) return;
       event.preventDefault();
       const s = this.state, original = { ...mark }, startX = event.clientX;
       const width = lane.getBoundingClientRect().width;
@@ -88,7 +88,9 @@ export class MarkerEditor {
       this.dragging = true; s.selected = mark.id;
       button.focus(); button.setPointerCapture(event.pointerId);
       const move = (e: PointerEvent) => {
-        moved ||= Math.abs(e.clientX - startX) > 2;
+        if (e.pointerId !== event.pointerId) return;
+        if (!moved && Math.abs(e.clientX - startX) <= 2) return;
+        moved = true;
         Object.assign(mark, moveMark(original, part, (e.clientX - startX) / width * span, s.duration));
         this.placement(track, mark, s.duration);
         button.setAttribute('aria-valuetext', time(part === 'end' ? mark.end : mark.start, true));
@@ -105,16 +107,24 @@ export class MarkerEditor {
         this.render(); this.changed();
         this.lanes.querySelector<HTMLElement>(`[data-id="${mark.id}"] [data-part="${part}"]`)?.focus();
       };
-      const up = () => finish(); const cancel = () => finish(true);
-      this.cancelDrag = cancel;
+      const up = (e: PointerEvent) => { if (e.pointerId === event.pointerId) finish(); };
+      const cancel = (e: PointerEvent) => { if (e.pointerId === event.pointerId) finish(true); };
+      this.cancelDrag = () => finish(true);
       button.addEventListener('pointermove', move); button.addEventListener('pointerup', up); button.addEventListener('pointercancel', cancel); button.addEventListener('lostpointercapture', cancel);
     });
     button.addEventListener('keydown', event => {
-      if (!this.state) return;
-      if (event.key === 'Delete' || event.key === 'Backspace') { event.preventDefault(); event.stopPropagation(); this.remove(mark); return; }
-      if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+      if (!this.state || this.dragging || event.defaultPrevented || event.isComposing ||
+          event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+      if (event.key === 'Delete' || event.key === 'Backspace') {
+        event.preventDefault(); event.stopPropagation();
+        if (!event.repeat) this.remove(mark);
+        return;
+      }
+      if (!this.keyboardFocus()) return;
+      const delta = { ArrowLeft: -.1, ArrowRight: .1, PageDown: -1, PageUp: 1 }[event.key];
+      if (!delta) return;
       event.preventDefault(); event.stopPropagation();
-      Object.assign(mark, moveMark(mark, part, (event.key === 'ArrowLeft' ? -1 : 1) * (event.shiftKey ? 1 : .1), this.state.duration));
+      Object.assign(mark, moveMark(mark, part, delta, this.state.duration));
       this.state.selected = mark.id; this.render(); this.changed();
       this.lanes.querySelector<HTMLElement>(`[data-id="${mark.id}"] [data-part="${part}"]`)?.focus();
     });

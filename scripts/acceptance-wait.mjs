@@ -42,9 +42,32 @@ for (const engine of [chromium, webkit]) {
     await page.waitForFunction(() => el('#tuning').textContent === 'no clear tuning');
     await root.locator('#wave-zoom-in').click();
     await page.keyboard.press('r');
-    await root.locator('[data-time=end]').fill('0.250');
+    // Select a real timeline marker with the pointer. The button is replaced
+    // and refocused on pointerup, which previously stole the next arrow key.
+    await root.locator('[data-time=start]').fill('1');
     await page.keyboard.press('Enter');
     await page.keyboard.press('l');
+    const times = () => root.locator('[data-time]').evaluateAll(fields => fields.map(field => field.value));
+    const original = await times();
+    for (const selector of ['.marker-body', '.range-handle.start', '.range-handle.end']) {
+      await root.locator(selector).click();
+      await page.keyboard.press('Shift+ArrowRight');
+      assert.deepEqual(await times(), original, selector + ' changed a timestamp');
+      assert.equal(Number(await root.locator('#seek').inputValue()), 4);
+      await page.keyboard.press('Shift+ArrowLeft');
+      assert.equal(Number(await root.locator('#seek').inputValue()), 1);
+      assert.deepEqual(await times(), original);
+      assert.equal(await root.locator('.mark-loop').getAttribute('aria-pressed'), 'true');
+    }
+    const box = await root.locator('.marker-body').boundingBox();
+    const x = box.x + box.width / 2, y = box.y + box.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 1, y);
+    await page.mouse.up();
+    assert.deepEqual(await times(), original, 'a slight wobble during selection must not edit the loop');
+    await root.locator('[data-time=end]').fill('1.250');
+    await page.keyboard.press('Enter');
     await page.keyboard.press('Space');
     await page.waitForFunction(() => window.probe && el('#play-label').textContent === 'pause');
     for (const shifted of [false, true]) {

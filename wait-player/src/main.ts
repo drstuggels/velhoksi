@@ -69,8 +69,12 @@ const importer = createImporter(root, async (file, provenance, importId, signal)
   await flushSave();
 }, () => { importFocus = active?.id; });
 let peaks: number[] = [], decodeContext: AudioContext | null = null, conversion: AbortController | null = null;
-const videoView = new VideoView(root, media, () => void togglePlay(), () => scheduleSave());
-const markers = new MarkerEditor($('marker-lanes'), $('marks-list'), syncRange, seekTo, message, waveBounds);
+// A pointer click leaves focus behind. Only Tab should hand the transport's
+// horizontal arrows to sliders, marker editing or video panning.
+let tabFocus = false;
+const keyboardFocus = () => tabFocus;
+const videoView = new VideoView(root, media, () => void togglePlay(), () => scheduleSave(), keyboardFocus);
+const markers = new MarkerEditor($('marker-lanes'), $('marks-list'), syncRange, seekTo, message, keyboardFocus, waveBounds);
 let analysis: Worker | undefined, detected: number | null = null, pitchUnavailable = false;
 const transport = new Transport(media, () => ready ? markers.activeRange() : undefined, () => {
   syncTransport(); updatePosition();
@@ -320,11 +324,17 @@ function renderTabs() {
     const name = document.createElement('span'); name.className = 'tab-name'; name.textContent = session.file.name; button.append(number, name);
     button.addEventListener('click', () => { activate(session); if (innerWidth <= 760) setSidebar(false); });
     button.addEventListener('keydown', e => {
+      if (e.defaultPrevented || e.isComposing || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
       const offset = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0;
       if (offset || e.key === 'Home' || e.key === 'End') {
         e.preventDefault(); const target = sessions[e.key === 'Home' ? 0 : e.key === 'End' ? sessions.length - 1 : (index + offset + sessions.length) % sessions.length];
         activate(target); $(`tab-${target.id}`).focus();
-      } else if (e.key === 'Delete') { e.preventDefault(); closeSession(session); if (active) $(`tab-${active.id}`).focus(); else $('add-files').focus(); }
+      } else if (e.key === 'Delete') {
+        e.preventDefault();
+        if (e.repeat) return;
+        closeSession(session);
+        if (active) $(`tab-${active.id}`).focus(); else $('add-files').focus();
+      }
     });
     const close = document.createElement('button'); close.textContent = '×'; close.className = 'close-tab'; close.setAttribute('aria-label', `close ${session.file.name}`); close.addEventListener('click', () => closeSession(session));
     row.append(button, close); list.append(row);
@@ -527,6 +537,7 @@ $('snap').addEventListener('click', () => {
 });
 $('pitch-lock').addEventListener('click', () => setPitchLocked(!media.preservesPitch));
 speed.addEventListener('input', () => setSpeed(Number(speed.value))); speedNumber.addEventListener('change', () => setSpeed(Number(speedNumber.value)));
+speedNumber.addEventListener('keydown', event => { if (event.key === 'Enter' && !event.isComposing) speedNumber.blur(); });
 $('slower').addEventListener('click', () => setSpeed(Number(speed.value) - 5)); $('faster').addEventListener('click', () => setSpeed(Number(speed.value) + 5));
 root.querySelectorAll<HTMLButtonElement>('[data-speed]').forEach(b => b.addEventListener('click', () => setSpeed(Number(b.dataset.speed))));
 volume.addEventListener('input', () => { media.volume = Number(volume.value); media.muted = false; options.onVolume(Number(volume.value)); });
@@ -544,29 +555,32 @@ for (const [open, dialogId, close] of [['shortcuts', 'keys-dialog', 'close-keys'
   dialog.addEventListener('click', event => { if (event.target === dialog) { const r = dialog.getBoundingClientRect(); if (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom) dialog.close(); } });
 }
 $('fullscreen').addEventListener('click', async () => { try { if (root.fullscreenElement) await document.exitFullscreen(); else await $('stage').requestFullscreen(); } catch { message('fullscreen is unavailable in this browser'); } });
-let tabFocus = false;
 document.addEventListener('pointerdown', () => { tabFocus = false; }, true);
 function shortcut(event: KeyboardEvent) {
   if (event.key === 'Tab') tabFocus = true;
-  if (!enabled || event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey ||
+  if (!enabled || markers.isDragging || event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey ||
       root.querySelector('dialog[open]') || document.querySelector('dialog[open]')) return;
   const target = event.composedPath()[0] as HTMLElement;
   if (target.closest?.('input:not([type=range]), textarea, select, [contenteditable]:not([contenteditable=false])')) return;
-  if (target.matches?.('input[type=range]') && event.key.startsWith('Arrow') && !event.shiftKey && (tabFocus || target.id !== 'seek')) return;
+  if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+    if (target.matches?.('input[type=range]') && (!scope.contains(target) || (tabFocus && !event.shiftKey))) return;
+    event.preventDefault();
+    const direction = event.key === 'ArrowLeft' ? -1 : 1;
+    if (event.shiftKey) jumpLoop(direction);
+    else seekTo(transport.time + direction * 5);
+    return;
+  }
   // Pointer clicks leave buttons focused in Chromium. Space is the transport
   // shortcut there, but a button reached with Tab keeps native activation.
   if (event.key === ' ' && tabFocus && target.closest?.('button,a')) return;
-  if (event.repeat && !['ArrowLeft', 'ArrowRight', '[', ']', ',', '.'].includes(event.key)) {
+  if (event.repeat && !['[', ']', ',', '.'].includes(event.key)) {
     if (event.key === ' ') event.preventDefault();
     return;
   }
   if (event.shiftKey && event.key.toLowerCase() === 'o') {
     event.preventDefault(); importer.open(); return;
   }
-  if (event.shiftKey && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
-    event.preventDefault(); jumpLoop(event.key === 'ArrowLeft' ? -1 : 1); return;
-  }
-  const actions: Record<string, () => void> = { ',': () => nudgeFrame(-1), '.': () => nudgeFrame(1), ' ': () => void togglePlay(), ArrowLeft: () => seekTo(transport.time - 5), ArrowRight: () => seekTo(transport.time + 5), '[': () => setSpeed(Number(speed.value) - 5), ']': () => setSpeed(Number(speed.value) + 5), c: () => { if (ready) markers.add('checkpoint', transport.time); }, r: () => { if (ready) markers.add('range', transport.time); }, l: () => markers.toggleSelected(), o: () => fileInput.click(), m: () => { media.muted = !media.muted; } };
+  const actions: Record<string, () => void> = { ',': () => nudgeFrame(-1), '.': () => nudgeFrame(1), ' ': () => void togglePlay(), '[': () => setSpeed(Number(speed.value) - 5), ']': () => setSpeed(Number(speed.value) + 5), c: () => { if (ready) markers.add('checkpoint', transport.time); }, r: () => { if (ready) markers.add('range', transport.time); }, l: () => markers.toggleSelected(), o: () => fileInput.click(), m: () => { media.muted = !media.muted; } };
   const key = event.code === 'Space' ? ' ' : event.key.length === 1 ? event.key.toLowerCase() : event.key;
   const action = actions[key]; if (action) { event.preventDefault(); action(); }
 }

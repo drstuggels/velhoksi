@@ -10,7 +10,7 @@ export class VideoView {
   private points = new Map<number, { x: number; y: number }>();
   private gesture: { x: number; y: number; distance: number; view: VideoViewState } | null = null;
   private suppressClick = false;
-  constructor(private root: ShadowRoot, private media: HTMLVideoElement, private play: () => void, private changed: () => void = () => {}) {
+  constructor(private root: ShadowRoot, private media: HTMLVideoElement, private play: () => void, private changed: () => void, private keyboardFocus: () => boolean) {
     this.viewport = this.$('video-viewport'); this.stage = this.$('stage'); this.workspace = this.$('workspace'); this.controls = this.$('video-tools');
     this.$('zoom-in').addEventListener('click', () => this.zoom((this.state?.zoom ?? 1) + .25));
     this.$('zoom-out').addEventListener('click', () => this.zoom((this.state?.zoom ?? 1) - .25));
@@ -45,11 +45,12 @@ export class VideoView {
     const end = (e: PointerEvent) => { this.points.delete(e.pointerId); this.startGesture(); };
     this.viewport.addEventListener('pointerup', end); this.viewport.addEventListener('pointercancel', end); this.viewport.addEventListener('lostpointercapture', end);
     this.viewport.addEventListener('keydown', e => {
-      if (!this.state) return;
+      if (!this.state || e.defaultPrevented || e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
       if (e.key === '+' || e.key === '=') this.zoom(this.state.zoom + .25);
       else if (e.key === '-') this.zoom(this.state.zoom - .25);
       else if (e.key === '0') { Object.assign(this.state, { zoom: 1, x: 0, y: 0 }); this.render(); }
       else if (e.key.startsWith('Arrow') && this.state.zoom > 1) {
+        if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && (e.shiftKey || !this.keyboardFocus())) return;
         const step = e.shiftKey ? .15 : .05;
         if (e.key === 'ArrowLeft') this.state.x += step;
         if (e.key === 'ArrowRight') this.state.x -= step;
