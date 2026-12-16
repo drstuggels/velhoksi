@@ -168,6 +168,10 @@ python3 scripts/generate_word_lists.py
     - [x] try mobile
     - [ ] harmonics view finetune
     - [x] chords
+        - [ ] microarpeggiations
+    - [ ] instrument at top
+    - [ ] able to hide
+    - [ ] next on mobile above
     - [ ] progressions
     - [ ] key changes
     - [ ] scale degree
